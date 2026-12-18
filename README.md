@@ -6,7 +6,7 @@ A hands-on Active Directory identity lifecycle lab: building a branch OU structu
 
 ## 1. Summary
 
-I extended my existing `lab.local` domain with a new **Ironwood** branch and worked through the everyday identity tasks a help desk or junior sysadmin handles: creating an organizational unit (OU) tree with deletion protection, creating a user and reading every identifier the directory stores for it, granting one user the right to sign in to one machine, moving and renaming the account while proving its SID and GUID never change, disabling and re-enabling access, and moving a computer account while confirming the machine still trusts the domain.
+I extended my existing `lab.local` domain with a new **Ironwood** branch and worked through the everyday identity tasks a help desk or junior sysadmin handles: creating an organizational unit (OU) tree with deletion protection, creating a user and reading every identifier the directory stores for it, granting one user the right to sign in to one machine, moving and renaming the account while proving its SID and GUID never change, disabling and re-enabling access, moving a computer account while confirming the machine still trusts the domain, and finally troubleshooting a deliberately broken account from evidence.
 
 Every change was checked from two sides: what the directory says (ADUC and PowerShell) and what the user actually experiences when signing in to `CLIENT01`.
 
@@ -173,6 +173,35 @@ The domain is `lab.local`, `PartOfDomain` is `True`, and the secure channel test
 
 I did not use **Reset Account** on the computer object. A computer and the domain share a secret that they rotate between themselves. Resetting or deleting and recreating the account throws that secret away, and the machine can lose its connection to the domain until someone repairs or rejoins it.
 
+### 3.7 Break it on purpose, then troubleshoot it
+To practice working from evidence, I caused the kind of ticket a manager would raise ("Maya can't get in since her department change") with two faults at once. After confirming Maya was enabled, in Finance and able to sign in, I signed her out, moved her account out of Finance into `Ironwood > People > Operations`, and disabled it. A fresh sign-in failed, and Finance no longer listed her. I did not reset her password, because nothing yet pointed at the password.
+
+Investigated before changing anything:
+
+```powershell
+Get-ADUser maya.chen -Properties Enabled, LockedOut, Department | Select-Object SamAccountName, Enabled, LockedOut, Department, DistinguishedName, SID
+```
+
+| Question | Field that answered it |
+|---|---|
+| Why did the sign-in fail? | `Enabled = False` (not locked out, so not an unlock problem) |
+| Why is she missing from Finance? | The distinguished name is under `OU=Operations` |
+| Was the account replaced? | The SID still ends in `-1113`, so it is the same account |
+
+One trap worth noting: `Department` still reads **Finance** even though the account sits in the Operations OU. Department is a label someone typed and it does not move with the account, so the distinguished name is the source of truth for where an account lives.
+
+![Diagnosing both faults](screenshots/16_fault_diagnosis.png)
+
+Fixed only what the evidence pointed at: enabled the existing account and moved it back to Finance, with no new account, no admin rights and no password reset. Re-running the query shows `Enabled = True` and a Finance address with the same SID.
+
+![Account repaired](screenshots/17_fault_fixed.png)
+
+The directory looking right is not the same as the employee getting in, so I also signed in to `CLIENT01` as Maya with her existing password and ran `whoami /user`. It returns `lab\maya.chen` with the same SID.
+
+![Sign-in confirmed after the fix](screenshots/18_whoami_after_fix.png)
+
+Each symptom had its own cause: the wrong folder explained the empty Finance search, and the disabled account explained the refused sign-in. In a domain with real policies, moving an account between OUs can also change what it can reach, so a move is not always this harmless.
+
 ## 4. Key Takeaways
 
 - An OU organizes administration and Group Policy scope. It is not a security group, so moving an account never grants or removes access.
@@ -182,6 +211,7 @@ I did not use **Reset Account** on the computer object. A computer and the domai
 - Disable first and delete much later, because deletion destroys the SID.
 - Resetting a password, unlocking an account and enabling an account are three different fixes for three different problems.
 - Computer accounts are safe to move but not to reset or recreate.
+- Trust the distinguished name over descriptive fields like Department, and fix only what the evidence points to.
 
 ## 5. Troubleshooting Approach
 
@@ -201,6 +231,7 @@ When a user cannot sign in, I work from evidence instead of guessing:
 - Computer account management and secure-channel verification
 - PowerShell queries with `Get-ADUser`, `Get-ADComputer` and `Get-ADOrganizationalUnit`
 - Verifying changes from both the directory and the end-user session
+- Isolating and repairing two simultaneous faults (wrong OU and disabled account) from evidence
 
 ## 7. Next Steps
 
